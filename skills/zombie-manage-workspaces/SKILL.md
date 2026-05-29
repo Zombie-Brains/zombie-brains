@@ -416,7 +416,7 @@ Almost always: the child workspace has its own copy of the tool (created indepen
 
 These are out of scope here — defer to the linked surface:
 
-- **Per-workspace billing override** — `users.bill_to_account_owner_id`. The consultant typically eats the bill for managed workspaces (default behavior when `parent_account_owner_id` is set, unless the child has a payment method on file). Override per child via `manage({ action: 'set_billing_root', target_workspace_user_id, bill_to: 'self' | 'parent' | '<other-workspace-user-id>' })`. See the billing-config skill for the full surface.
+- **Per-workspace billing override** — `users.bill_to_account_owner_id`. The consultant typically eats the bill for managed workspaces (default behavior when `parent_account_owner_id` is set, unless the child has a payment method on file). Currently no `manage(*)` primitive sets `users.bill_to_account_owner_id` — the column exists and `getBillingRoot()` reads it (surfacing as `billing_root_user_id` in `describe_access`), but overrides are handled out-of-band via dashboard or direct SQL until the consultant pricing flows are formalized. `set_free_workspace` does clear the override automatically as part of cutting a workspace loose.
 
 - **Resolving an agent's owning workspace at runtime** — handled server-side by `resolveAccountOwnerId(agent_owner_user_id)`. Consultants don't normally need to think about it; it's the same `user_id` the agent was created under. Surfaces as `caller_user_id` / `accessible_workspace_user_ids[0]` in agent-runtime `describe_access`.
 
