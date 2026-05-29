@@ -75,6 +75,31 @@ Ask if there are multiple existing brains in `accessible_brains[]` that could be
 
 Default to top-level if unsure. Brain re-parenting is easy; moving memories between brains is harder.
 
+## Long prompts → source blobs
+
+When `agent_prompt` (or tool `source`) is large enough to bloat the MCP call — rough threshold ~5KB — stage it as a blob first:
+
+```
+manage({ action: 'create_source_blob', blob_content: '<long prompt>' })
+// → returns { sha: 'sha256:...' }
+
+manage({ action: 'update_agent', agent_id, source_blob_sha: 'sha256:...' })
+```
+
+Mutually exclusive with inline `document_content` / `source` — pass one or the other, not both. Dedup is automatic (same content → same sha). Blobs auto-expire 14 days after their last reference, so don't hand-manage cleanup. Same pattern works for `create_tool` and `update_tool`.
+
+## Agents are strictly workspace-bound at runtime
+
+Tool dispatch, brain access, routine fires, and V8 sandbox calls all require the resource to live in the same workspace as the agent (`resource.owner_user_id === agent.owner_user_id`). Workspace nesting (consultant ↔ child) is for management visibility only — it does **not** extend cross-workspace references at runtime.
+
+Concrete trap: agent in workspace A + permission set whose `role_brain_scopes` reference brain B in workspace B → `loadAgentConfig` silently filters the cross-workspace grant and `brainAccess` won't include brain B. No error, just missing access.
+
+Fixes:
+- `manage({ action: 'transfer_brain', ... })` — move brain B into workspace A, or
+- Create the agent in workspace B instead.
+
+Same rule applies to tools, routines, variables — keep everything an agent uses in its own workspace.
+
 ## What NOT to do
 
 - Don't dump the full primitive schema at the user

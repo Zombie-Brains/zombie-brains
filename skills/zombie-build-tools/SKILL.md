@@ -347,6 +347,33 @@ manage({ action: 'delete_tool', tool_id: '<uuid>' })
 
 What's mutable on `update_tool`: `name`, `description`, `document_content` (the code), `input_schema`, `mcp_dependencies`, `timeout_ms`. Existing assignments to agents/permission sets are unchanged — re-runs see the new code on the next agent session init.
 
+### Source blobs — staging multi-KB tool bodies
+
+When `document_content` would be more than a few KB, stage it as a content-addressable blob first and pass the SHA. Keeps the MCP call payload small and keeps the AI's reasoning context from getting clobbered by source it just emitted.
+
+```js
+// 1. Stage
+const { blob_sha, byte_size, deduped } = await manage({
+  action: 'create_source_blob',
+  blob_content: '<long JS source>',
+  blob_description: 'research_company v3',  // optional label
+})
+// → { blob_sha: "sha256:abc…", byte_size: 12340, deduped: false,
+//     expires_at: "2026-06-12T…" }
+
+// 2. Reference by SHA — works on both create_tool and update_tool
+manage({ action: 'update_tool', tool_id: '<uuid>', source_blob_sha: blob_sha })
+```
+
+Rules:
+
+- `source_blob_sha` and inline `document_content` are mutually exclusive on the same call. Pick one.
+- Dedup is automatic: identical content → identical SHA → no re-store (`deduped: true` in the response).
+- Blobs auto-expire 14 days from last reference. Re-staging an active blob extends the clock.
+- `create_tool` / `update_tool` responses now include a `source_blob_tip` field when inline `document_content` exceeds ~5,000 chars — nudge toward the blob path on the next iteration.
+
+Related actions: `get_source_blob`, `list_source_blobs`, `delete_source_blob` (manual purge; rare — let expiry handle it).
+
 ### test_tool — caller mode vs. act-as-agent mode
 
 - **Caller mode (default):** runs with *your* variable chain and connector grants. Useful when the tool's `mcp_dependencies` are in your direct grant set.
@@ -499,6 +526,23 @@ async function synthesize(env, question, context) {
 
 create_tool call sets `timeout_ms: 120000` because LLM synthesis can take 30-60s; `mcp_dependencies: []` because we only use `env.zombie` (platform-native) and `env.tool` (sibling) — no third-party MCP relay involved.
 
+## Runtime workspace boundary
+
+Tools are strictly workspace-bound at runtime: an agent executing in workspace A can only see and call tools whose `owner_user_id` matches workspace A. Workspace nesting (consultant ↔ child) is for **management only** — humans calling `manage(list_tools)` etc. tree-walk across descendants; agents do not.
+
+If a tool needs to be reachable from a sibling/child workspace's agent, transfer it — don't try to grant cross-workspace access:
+
+```js
+manage({
+  action: 'transfer',
+  resource_type: 'tool',
+  resource_id: '<tool-uuid>',
+  to_workspace_user_id: '<target-workspace-user-uuid>',
+})
+```
+
+Symptom that means you forgot this: an agent fails to find a sibling tool by name even though `list_tools` (from the consultant workspace) clearly shows it. The agent is looking inside its own workspace; the tool lives one workspace over. Transfer it.
+
 ## Common gotchas
 
 1. **`env.tool.search_memory` is wrong — use `env.zombie.search_memory`.** Today's most-hit confusion. `env.tool` is for *your own* serverless tools. Platform-native tools (`search_memory`, `add_memory`, `brain_overview`, `read_document`, etc.) live on `env.zombie`.
@@ -520,6 +564,10 @@ create_tool call sets `timeout_ms: 120000` because LLM synthesis can take 30-60s
 9. **`User-Agent` injection is automatic but overridable.** If you're calling an API that rejects the generic UA (some IP-reputation services flag "ZombieBrains/1.0"), override per-call.
 
 10. **6-hour timeout ceiling is real.** Tools running >6h get aborted by the runner regardless of `timeout_ms`. If you legitimately need longer, break the work into multiple invocations (a routine that calls itself, or a queue).
+
+11. **`source_blob_sha` and inline `document_content` are mutually exclusive** on `create_tool` / `update_tool`. Pass one or the other, not both — the call fails fast if you do. When the create/update response carries a `source_blob_tip` field, you're past ~5,000 chars of inline source: stage via `create_source_blob` next time.
+
+12. **An agent can't see a tool that lives in a different workspace** — even a child or sibling workspace under the same consultant. Workspace nesting walks for *management* (`list_tools` etc.), not for *runtime resolution*. If the agent needs the tool, `manage({ action: "transfer", resource_type: "tool", … })` it into the agent's own workspace.
 
 ## Cross-references
 

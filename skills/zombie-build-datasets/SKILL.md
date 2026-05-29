@@ -15,6 +15,12 @@ Datasets are different from Phase-1 **datastores** (brain-scoped, single-table).
 
 Permissions live on the dataset, not the table: `read` / `write` / `admin`. Highest grant wins across permission sets. Workspace members are admin on every dataset their workspace owns.
 
+### Consultant tree-walked access
+
+When a **human consultant** (a user whose workspace has child workspaces via `parent_account_owner_id`) calls a read or query action — `list_datasets`, `list_dataset_tables`, `dataset_count`, `dataset_aggregate`, `dataset_query`, `dataset_compare`, `dataset_describe`, `dataset_export_aggregate`, `create_saved_view`, `list_saved_views` — the dataset lookup tree-walks `parent_account_owner_id`. The parent can address datasets in any child workspace by `dataset_slug` or `dataset_id` directly; no workspace-switch dance required.
+
+**Agents do not tree-walk.** Agent callers (tools, routines, anything resolving through an agent's owner) are strictly workspace-bound — they only see datasets in their own workspace. The consultant convenience is a human-only ergonomic.
+
 ## Schema design
 
 A schema is `{ fields: [...], compound_indexes?: [...], relationships?: [...] }`. Each field is:
@@ -447,6 +453,10 @@ Body shape per line:
 9. **Reserved column names.** `id`, `brain_id`, `data`, `created_at`, `updated_at` are reserved — you can't declare them as fields, and they're silently dropped from update patches.
 
 10. **`dataset_describe` is your friend.** Before composing any aggregate against a table you didn't just define, call describe. It gives you: declared fields with types, row count, and the date-coverage range. Three seconds saves a guess-and-retry loop.
+
+11. **Quota counts against the dataset's owning workspace, not the caller's.** When a consultant in workspace A writes to a dataset owned by child workspace B, the rows count against **B's** tier bucket — the handler resolves `workspaceOwnerId` from `resolved.account_owner_id` (the dataset's owner) before checking quota, not from the caller. Translation: parent writes to a child's dataset are billed to the child. Plan child-workspace tiers with that in mind; the parent's headroom doesn't subsidize them.
+
+12. **`dataset_id` (UUID) bypasses slug lookup — useful escape hatch.** Slug lookup runs through the workspace filter (with the consultant tree-walk above). If a slug lookup ever fails — we hit this transiently with the tree walk during a deploy — passing `dataset_id` instead of `dataset_slug` fetches the row by primary key and skips the workspace-scoped slug query entirely. `checkDatasetAccess` still validates tree-walked access against the resolved row, so this is not a permissions bypass — just a lookup escape hatch when the slug path is misbehaving. Keep it in your back pocket for debugging.
 
 ## Worked example — end-to-end Amazon ads daily report
 
