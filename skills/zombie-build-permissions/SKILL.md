@@ -40,7 +40,7 @@ When the role-resolver walks an agent's grants at every call, it unions across a
 
 ## tool_permissions vs role_tools — two completely different things
 
-- `tool_permissions` (JSONB on the role) is for **native MCP tools** — the platform's own catalog (`search_memory`, `add_memory`, `manage`, `swarm`, `load_brain`, `read_document`, …). Default-on tools are auto-included if `tool_permissions` is undefined at create time. Unknown names are rejected loud (typos = hard error, not silent off).
+- `tool_permissions` (JSONB on the role) is for **native MCP tools** — the platform's own catalog (`search_memory`, `add_memory`, `manage`, `load_brain`, `read_document`, …). Default-on tools are auto-included if `tool_permissions` is undefined at create time. Unknown names are rejected loud (typos = hard error, not silent off).
 - `role_tools` is for **custom tools** you authored — V8 serverless tools and MCP relay tools (Apify, Gmail, Fathom, HubSpot, etc.). Custom tools default to OFF unless explicitly attached to a role.
 
 Rule of thumb: if the tool ships with the server, it's in `tool_permissions`. If you wrote it (or attached an MCP relay), it's in `role_tools`. Call `manage(action: 'list_tool_catalog')` for the live native-tool name list — don't guess.
@@ -97,7 +97,7 @@ manage(action: 'create_permission_set', {
   description: 'Sales agent operating in the Cold Outbound brain.',
   brain_scopes:    [{ brain_id: '<cold-outbound-brain>', access: 'write', include_children: true }],
   tool_permissions: { search_memory: true, add_memory: true, load_brain: true,
-                      manage: false, swarm: false },
+                      manage: false },
   tool_ids:        ['<custom-tool-uuid-1>', '<custom-tool-uuid-2>'],
   connector_ids:   ['<instantly-connector>', '<hubspot-connector>'],
   skill_ids:       ['<sales-voice-skill>'],
@@ -212,7 +212,6 @@ When registering an MCP relay, `oauth_scope_target: 'permission_set:<id>'` parks
 
 ## Common gotchas
 
-- **`swarm` is opt-in.** Its catalog entry has `default_permission: false`. Add `swarm: true` explicitly to `tool_permissions` or the agent won't see it.
 - **`manage` is destructive.** Granting `manage: true` to an agent gives it `delete_brain`, `delete_permission_set`, `update_agent`, etc. Don't hand it out casually. Most agents need none of `manage`.
 - **No role = no tools.** When an agent has no `agent_roles` row, it gets ZERO custom tools and ZERO brains. The primary-owner short-circuit grants god-mode for permission *checks* but does not synthesize a role — the MCP surface stays empty.
 - **`env.zombie.search_memory(...)` from a V8 tool requires `tool_permissions.search_memory = true`** on the agent's role. The V8 dispatcher re-checks the gate per call. Same for every other `env.zombie.<name>`.
