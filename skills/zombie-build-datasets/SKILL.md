@@ -17,7 +17,7 @@ Permissions live on the dataset, not the table: `read` / `write` / `admin`. High
 
 ### Consultant tree-walked access
 
-When a **human consultant** (a user whose workspace has child workspaces via `parent_account_owner_id`) calls a read or query action — `list_datasets`, `list_dataset_tables`, `dataset_count`, `dataset_aggregate`, `dataset_query`, `dataset_compare`, `dataset_describe`, `dataset_export_aggregate`, `create_saved_view`, `list_saved_views` — the dataset lookup tree-walks `parent_account_owner_id`. The parent can address datasets in any child workspace by `dataset_slug` or `dataset_id` directly; no workspace-switch dance required.
+When a **human consultant** (a user whose workspace has child workspaces via `parent_account_owner_id`) calls a read or query action — `list_datasets`, `list_dataset_tables`, `dataset_count`, `dataset_aggregate`, `dataset_query`, `dataset_compare`, `dataset_describe`, `dataset_export_aggregate`, `save_view`, `list_views` — the dataset lookup tree-walks `parent_account_owner_id`. The parent can address datasets in any child workspace by `dataset_slug` or `dataset_id` directly; no workspace-switch dance required.
 
 **Agents do not tree-walk.** Agent callers (tools, routines, anything resolving through an agent's owner) are strictly workspace-bound — they only see datasets in their own workspace. The consultant convenience is a human-only ergonomic.
 
