@@ -277,6 +277,77 @@ Other workerd-specific notes:
 - `setTimeout` works inside the isolate, but doesn't extend the dispatch deadline — your function still has `timeout_ms` total.
 - No filesystem. No child processes. No long-lived sockets (HTTP only, no raw TCP).
 
+## fetch() timeouts and deadlines
+
+The runner injects an `AbortSignal.timeout` that fires 1s before your outer `timeout_ms` expires. Every `fetch()` inside the isolate — direct calls AND `env.mcp.*` / `env.zombie.*` / `env.dataset.*` callbacks — gets aborted automatically before the dispose hammer falls. You get a clean `TimeoutError` to catch instead of being killed mid-call.
+
+**The anti-pattern to NEVER use:**
+
+```js
+// ⚠️ DON'T — Promise.race never calls abort. The race resolves the
+// JS await, but the underlying socket keeps consuming wall-clock
+// against your outer timeout_ms.
+const result = await Promise.race([
+  fetch(url, init),
+  new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 30_000)),
+]);
+```
+
+**For per-call deadlines shorter than your outer `timeout_ms`** (e.g. a 30s planner deadline inside a 600s tool), use the helper:
+
+```js
+try {
+  const res = await env.helpers.fetchWithDeadline(
+    'https://api.openai.com/v1/chat/completions',
+    { method: 'POST', headers, body },
+    30_000  // 30s deadline
+  );
+  return await res.json();
+} catch (e) {
+  if (e.name === 'DeadlineExceededError') {
+    // planner timed out — fall back to heuristic planner
+    return runHeuristicPlanner();
+  }
+  if (e.name === 'AbortError') {
+    // upstream cancel — propagate
+    throw e;
+  }
+  throw e;
+}
+```
+
+Or pass `AbortSignal.timeout(ms)` directly if you don't need the disambiguated error type:
+
+```js
+const res = await fetch(url, {
+  ...init,
+  signal: AbortSignal.timeout(30_000),
+});
+// throws TimeoutError on deadline, AbortError on caller cancel
+```
+
+Both `AbortSignal.timeout(ms)` and `AbortSignal.any([sig1, sig2])` are supported.
+
+## Observability: fetch_trace
+
+For diagnosing hung-fetch wall-clock attribution, pass `fetch_trace: true` in your test_tool / execute call. The response will include:
+
+```json
+{
+  "fetch_stats": {
+    "started": 4, "completed": 3, "failed": 1, "in_flight": 0,
+    "slowest_ms": 28_412, "total_ms": 41_900
+  },
+  "logs": [
+    { "ts": ..., "level": "debug", "message": "[zb-fetch] start https://api.openai.com/v1/chat/completions" },
+    { "ts": ..., "level": "debug", "message": "[zb-fetch] done 412ms https://api.openai.com/... status=200" },
+    { "ts": ..., "level": "warn",  "message": "[zb-fetch] fail 28412ms https://flaky-api.example.com/... err=TimeoutError" }
+  ]
+}
+```
+
+`in_flight > 0` at exit means the runner hard-killed mid-fetch — you needed a longer outer `timeout_ms` or a tighter per-call deadline. Leave `fetch_trace` off in production for zero overhead.
+
 ## Logging
 
 `console.log` / `console.info` / `console.warn` / `console.error` / `console.debug` are intercepted by the runner. Each call appends an entry to a `logs[]` array on the execution row:
