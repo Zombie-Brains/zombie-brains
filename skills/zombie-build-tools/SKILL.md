@@ -332,7 +332,9 @@ manage({
   tool_args: { company_name: 'Acme Inc.' },
 })
 
-// 4. Iterate
+// 4. Iterate — two paths for shipping new source:
+
+// 4a. Inline path (small tools, <5KB source):
 manage({
   action: 'update_tool',
   tool_id: '<uuid>',
@@ -340,6 +342,15 @@ manage({
   // Other mutable fields: name, description (re-validated), input_schema,
   // mcp_dependencies, timeout_ms (pass null to reset).
 })
+
+// 4b. Blob-staged path (recommended >5KB — see "Source blobs" below):
+const { blob_sha } = await manage({
+  action: 'create_source_blob',
+  blob_content: 'async (args, env) => { /* big JS */ }',
+  blob_description: 'research_company v3',
+})
+// → { blob_sha: "sha256:abc…", byte_size: 14200, deduped: false, expires_at: "…" }
+manage({ action: 'update_tool', tool_id: '<uuid>', source_blob_sha: blob_sha })
 
 // 5. Delete
 manage({ action: 'delete_tool', tool_id: '<uuid>' })
