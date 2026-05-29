@@ -39,11 +39,13 @@ After collecting the answers, make ONE `manage(action: 'create_agent', ...)` cal
 ```
 manage({
   action: 'create_agent',
+  name,
+  document_content,                                            // agent_prompt (system prompt)
   new_brain: { name, description, routing_rules, parent_brain_id? },
   new_skills: [{ title, content, description }],
-  new_tools: [{ name, code, description }] // optional
-  new_variables: [{ name, value, scope }], // optional
-  permission_set_id: ... // or create inline via create_permission_set first
+  new_tools: [{ name, code, description }],                    // optional
+  new_variables: [{ name, value, scope }],                     // optional
+  permission_set_id: ...                                       // or create inline via create_permission_set first
 })
 ```
 
