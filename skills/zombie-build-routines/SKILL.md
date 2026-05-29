@@ -175,6 +175,27 @@ Pause vs delete: `enabled=false` keeps history (every past invocation row) and l
 
 **Compliance classifier:** after every successful fire, a tiny Haiku call judges whether the agent actually performed the directive (vs. talking about it / refusing / asking for clarification). Verdict appears in `logs[]`. Noncompliant → routine flips to `failed` with `failure_kind: soft` and a routine_failure memory is written.
 
+## Workspace scope — where a routine fires
+
+Every routine is **pinned to a workspace** via `owner_user_id`. When `fire_routine` runs (cron tick or manual), the agent runs in the routine's workspace context — not the caller's. A consultant managing a child workspace can edit, fire, and delete that child's routines through tree-walk access, but the runtime is always the child workspace (its memories, its tool grants, its channel posts).
+
+**Consultant access (humans):** `manage(list_routines)` is tree-walked — it returns routines across every workspace the consultant can reach, with a `workspace_user_id` field per row so you can see which workspace each one belongs to. `update_routine` / `fire_routine` / `delete_routine` / `list_routine_invocations` / `get_routine_invocation` all honor the same scope.
+
+**Agent access:** an agent calling these actions is **strictly limited to its own workspace** — no tree walk, no cross-workspace visibility. Routines an agent creates inherit the agent's workspace.
+
+### Moving a misplaced routine — cross-workspace transfer
+
+```json
+{
+  "action": "transfer",
+  "resource_type": "routine",
+  "resource_id": "<routine-id>",
+  "to_workspace_user_id": "<new-workspace-owner-user-id>"
+}
+```
+
+This shifts `agent_routines.owner_user_id` to the new workspace owner. The routine still references its `agent_id`. If the agent stays in the old workspace, the routine will still resolve at fire time (as long as both routine and agent live in workspaces the firing caller can reach) — but **at runtime, the agent's workspace boundary kicks in**, so memories and tool calls land in the agent's workspace, not the routine's. Cleanest pattern: **transfer the agent too** if you're transferring its routines. Otherwise the routine's workspace and the runtime workspace diverge and the brain it writes into is no longer the brain it lives in.
+
 ## Common gotchas — pre-flight checklist
 
 1. **Non-idempotent `input_message`?** Re-runs lose meaning. Relative time, one-shot directives, stateful continuation all break. Imagine the 3am Sunday fire.

@@ -222,6 +222,44 @@ When registering an MCP relay, `oauth_scope_target: 'permission_set:<id>'` parks
 - **Update is mixed-semantics.** `update_permission_set` REPLACES `brain_scopes` / `connector_ids` / `tool_ids` / `skill_ids` (pass the full set you want), but SETS `tool_permissions` / `general_powers` / `variables` as full-document writes. To remove a single brain scope, send the full remaining `brain_scopes` array minus the unwanted entry.
 - **Deleting a permission set affects every wearer immediately.** `delete_permission_set` cascades through `agent_roles` / `member_roles` / `api_key_roles`. Agents that lose their last role drop to zero grants — they keep running but stop seeing tools / brains. Always check `list_permission_set_members` first.
 
+## Workspace boundary on grants — silent filter at agent load
+
+This is the #1 footgun for authors who manage multiple workspaces. **Role grants are filtered to the agent's own workspace at `loadAgentConfig` time.** Cross-workspace grant rows still exist in the database — they just silently disappear from the agent's runtime view. No teaching error fires. No warning surfaces. The agent's `brainAccess` / `connectorAccess` / `toolAccess` / `skillAccess` just come back missing the cross-workspace entries.
+
+### What gets filtered, exactly
+- **`brainAccess`** — every `role_brain_scopes.brain_id` is checked against `project_members` for `role='owner'` matching the agent's workspace primary owner. Brains owned by a different workspace are dropped.
+- **`connectorAccess`** — `connectors.owner_user_id` must equal the agent's workspace owner. Foreign-workspace connectors are dropped.
+- **`toolAccess`** — `agent_tools.owner_user_id` must match. Foreign-workspace custom tools are dropped.
+- **`skillAccess`** — skills are workspace-bound transitively via `brain_skills.brain_id` (the brain must be in the agent's workspace). **Global skills** (`brain_id IS NULL`) are workspace-agnostic and pass through unchanged.
+
+### The footgun scenario
+A consultant manages workspaces A and B. From inside workspace A's `manage` (the tree-walk lets them see B), they build a permission set that lists `brain_id: <B-brain>` in `brain_scopes`. The `role_brain_scopes` row writes successfully. They assign the role to an agent in workspace A and ship it.
+
+At runtime, the agent in A loads its config. The B-brain scope gets filtered out before `brainAccess` is built. The agent has no idea brain B was ever supposed to be in its world — `search_memory` returns empty, `load_brain` doesn't list it, `read_document` against B's docs fails with "not found." No error mentions the workspace boundary.
+
+### Why it works this way
+Workspace nesting is a **management** primitive (humans walking trees via `manage`), not a runtime cross-reference primitive. An agent's identity is anchored to one workspace, and its tool/brain surface is built strictly from that workspace's resources. Cross-workspace runtime sharing would break tenancy isolation.
+
+### The fix — two options
+**(a) Transfer the resource into the agent's workspace:**
+```
+manage(action: 'transfer_brain', {brain_id: '<B-brain>', target_workspace_id: '<A>'})
+# or, for tools / connectors:
+manage(action: 'transfer', {resource_type: 'tool'|'connector', resource_id, target_workspace_id})
+```
+After transfer, the existing `role_brain_scopes` row resolves cleanly and `brainAccess` picks it up on the next load.
+
+**(b) Run the agent in the resource's workspace.** Move the agent (or rebuild it) under workspace B. The role's B-brain grant then resolves in-bounds.
+
+### Diagnostic checklist
+When an author says "the agent doesn't see brain X / tool Y / connector Z":
+1. `manage(action: 'describe_access', {agent_id})` — shows the agent's workspace tree and resolved grants.
+2. `manage(action: 'list_brains')` from the agent's owner context — does brain X appear? If not, X is in a foreign workspace.
+3. Check `projects.owner_user_id` for brain X vs the agent's workspace primary owner. Mismatch = silent filter is doing its job.
+4. Resolve via transfer (most common) or move the agent.
+
+Global skills are the **only** resource type that crosses workspace boundaries by design — that's why platform-shipped skills work everywhere. Everything else is hard-walled.
+
 ## Cross-references
 
 - **zombie-create-agent** — the novice-facing wizard that distills these primitives into 5 plain-language questions. Use that one when the user says "build me an agent". Use this one when they say "give the agent access to X".
