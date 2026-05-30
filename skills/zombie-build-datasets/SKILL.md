@@ -106,6 +106,29 @@ Pick the smallest op that answers the question. Reaching for `dataset_query` and
 
 **Always call `dataset_describe` first** when you don't know the schema. It returns declared fields with types, row count, and the date coverage range — exactly what you need to compose an aggregate without guessing whether the column is `spend` or `cost` or `total_cost`.
 
+## Column projection — the `select` arg on dataset_query / dataset_get
+
+By default `dataset_query` returns the **entire** row's `data` blob for every match. On tables that store embeddings (1,536 floats per row) or multi-KB text fields, a naive `limit: 100` can be megabytes of wire payload before you even start reading.
+
+Narrow the read with `select`:
+
+```js
+manage(dataset_query, {
+  dataset_slug: 'kdp-ads-performance-warehouse',
+  table_name: 'sp_performance_rows',
+  where: [{ field: 'campaign_status', operator: '=', value: 'enabled' }],
+  order_by: [{ field: 'created_at', direction: 'desc' }],
+  limit: 50,
+  select: ['campaign_id', 'campaign_name', 'spend', 'acos']
+})
+```
+
+Server-side projection via `jsonb_build_object` — the wire payload contains only those keys plus `id` / `created_at` / `updated_at` (always returned). Names are whitelist-validated against `schema.fields`; an unknown name throws with the valid list. Omit or pass `[]` for the legacy full-row behavior.
+
+Same arg works on `dataset_get` for single-row reads.
+
+When NOT to project: when you need the row for downstream `dataset_update`, you usually want the full blob so the round-trip preserves untouched fields. Projection is for read-only flows (display, comparison, filtering, slicing) where you already know the few columns that matter.
+
 ## dataset_aggregate deep-dive
 
 ```json
