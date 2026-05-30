@@ -1,6 +1,6 @@
 ---
 name: zombie-build-tools
-description: Patterns and gotchas for authoring V8 serverless tools in the Zombie Brains sandbox. Use whenever the user is building or modifying a V8 tool (create_tool / update_tool), debugging a sandbox execution, or deciding between env.mcp / env.tool / env.zombie / env.dataset / env.datastore. Covers the env.* decision tree, mcp_dependencies declaration, timeout_ms, the USE WHEN description contract, test_tool workflow (including act-as-agent), fetch User-Agent quirk, console.log capture, and the most common authoring mistakes.
+description: Patterns and gotchas for authoring V8 serverless tools in the Zombie Brains sandbox. Use whenever the user is building or modifying a V8 tool (create_tool / update_tool), debugging a sandbox execution, or deciding between env.mcp / env.tool / env.zombie / env.dataset / env.datastore. Covers the env.* decision tree, mcp_dependencies declaration, timeout_ms, the USE WHEN description contract, test_tool workflow (sync + async with get_execution / list_executions / cancel_execution, including act-as-agent), fetch User-Agent quirk, console.log capture, and the most common authoring mistakes.
 ---
 
 # Zombie Build Tools — V8 Sandbox Authoring Guide
@@ -386,7 +386,9 @@ manage({
   timeout_ms: 120000,               // omit for default 30s
 })
 
-// 2. Test (in caller's context)
+// 2. Test (in caller's context).
+//    For slow tools (>60s worst case), use test_tool_async + poll instead —
+//    see "test_tool_async" below.
 manage({
   action: 'test_tool',
   tool_id: '<uuid>',
@@ -462,6 +464,63 @@ Related actions: `get_source_blob`, `list_source_blobs`, `delete_source_blob` (m
 - **Act-as-agent mode (`agent_id` set):** runs with the *agent's* resolved variables + `allowedConnectorIds`. The same context the agent sees in chat-runtime. Essential for tools whose connectors live on a permission set granted only to the agent (e.g. Oliver's Instantly/HubSpot relays).
 
 If `test_tool` fails with "declares mcp_dependencies the caller cannot access" and a `hint` field appears in the response naming an agent — retry with that `agent_id`. The hint generation walks your grant set looking for an agent that has the tool granted and likely the connectors too.
+
+### test_tool_async — when your tool can outlast the MCP host timeout
+
+`test_tool` is synchronous: the MCP call blocks until the tool returns. Most MCP hosts (Codex, Claude Desktop, rmcp clients) timeout the underlying request around 120s. If your tool's worst-case latency might exceed that — deep research, multi-page scrapes, LLM planners, anything with chained Anthropic calls plus tool roundtrips — the sync path will *look* like it failed even when the tool succeeded server-side. The execution row finishes in `sandbox_executions` but the visible MCP response is gone.
+
+Use the async path instead:
+
+```js
+// 1. Kick off — returns an execution_id immediately, doesn't wait for the run.
+const { execution_id, status, _next } = await manage({
+  action: 'test_tool_async',
+  tool_id: '<uuid>',
+  tool_args: { ... },
+  // agent_id: '<uuid>',   // optional — same act-as-agent semantics as test_tool
+})
+// → { ok: true, tool_id, tool_name, execution_id: "…", status: "queued",
+//     executed_as: { ... }, _next: "Poll manage(get_execution, execution_id: …)" }
+
+// 2. Poll until terminal. Sleep ~2-5s between polls — the worker tick is 1s.
+const { execution } = await manage({
+  action: 'get_execution',
+  execution_id,
+})
+// execution → {
+//   id, tool_id, tool_name, caller_user_id, caller_agent_id,
+//   status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "expired",
+//   queued_at, started_at, completed_at, expires_at,
+//   cancellation_requested, cancelled_at,
+//   args, result,                   // result is the tool's return value (jsonb) on succeeded
+//   error,                          // failure message on failed / cancelled / expired
+//   logs: [{ts, level, message}],   // full timeline — same console.log calls captured by the runner
+//   mcp_dependencies, routine_invocation_id,
+// }
+```
+
+Terminal states are `succeeded`, `failed`, `cancelled`, `expired`. `running` is non-terminal — keep polling.
+
+Companion actions:
+
+| Action | What it does |
+|---|---|
+| `manage(get_execution, {execution_id})` | Full row including `logs[]`, `result`, `error`, timing. Returns `{ execution: <row>, _note }`. |
+| `manage(list_executions, {tool_id?, agent_id?, status?, limit?})` | Recent rows, newest first. Each row has `last_log` + `log_count` but **not** the full `logs[]` / `result` — call `get_execution` for those. `status` filter accepts any of the six lifecycle states. `limit` defaults to 25, max 100. Use to find orphans (rows in `running` past their `expires_at`, or stale `queued`). |
+| `manage(cancel_execution, {execution_id})` | Abort early. Idempotent — terminal rows return `{cancelled: false, status, reason: 'already_terminal'}`. Otherwise: `queued` rows transition straight to `cancelled`; `running` rows get an abort signal sent to the runner; if the runner doesn't have it (race or stuck dispatch), the row is terminated locally. |
+
+**When to reach for it:**
+
+- Tool's `timeout_ms` is >60s. Even with headroom under the MCP timeout, the host can drop the connection on a slow LLM stream.
+- You're iterating on a tool whose runs cost real money or take noticeable wall-time — kick off, do something else, poll back.
+- You need to test from a routine context where the caller might disappear mid-run.
+
+**Gotchas:**
+
+- **Authenticated callers only.** The async queue worker keys dispatch on `caller_user_id`. Calling `test_tool_async` without an authenticated user throws fast (same error surface as any other manage action that needs auth). The sync `test_tool` has the same requirement — this is just called out because the failure mode here is "the call works, the row sits queued forever" if the guard ever regresses.
+- **`mcp_relay` tools have no async surface.** Relay tools are stateless single-shot HTTP — `test_tool_async` rejects them. Use sync `test_tool` for relays; they're not long-running enough to need the async path.
+- **Act-as-agent works identically.** Pass `agent_id` on `test_tool_async` the same way as on `test_tool`. The execution row records both the human caller (for audit) and the executing agent (for variable resolution).
+- **First poll might still be `queued`.** The worker tick is ~1s. Don't read `queued` on the first poll as broken — wait another tick.
 
 ## Three worked examples
 
