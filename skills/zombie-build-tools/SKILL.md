@@ -55,10 +55,12 @@ Use this decision tree, in order:
 5. **Is this a third-party *MCP server*'s tool (Gmail, Fathom, Apify, HubSpot)?** Use `env.mcp.<slug>.<tool>`. You MUST declare the slug (or canonical name) in `mcp_dependencies` at create_tool time, or the runner throws.
 6. **Is this typed structured data the caller owns?** `env.dataset` for Phase 2 (workspace-scoped, Airtable-style — has `dataset_slug` + `table_name`). `env.datastore` for Phase 1 (brain-scoped). See cross-references at the bottom.
 
-The two most-confused pairs (in observed practice):
+The most-confused surfaces (in observed practice):
 
 - **`env.zombie.search_memory(...)` vs. `env.tool.search_memory(...)`.** `search_memory` is a *platform-native* tool, not a serverless sibling. Use `env.zombie`. Authors confuse this because both surfaces are "things ZB lets me call" — but `env.tool` is for *your own* serverless tools.
 - **`env.mcp.causeiq.org_lookup(...)` vs. `env.tool.causeiq_org(...)`.** `causeiq_*` tools are serverless V8 tools, not an MCP relay. If you declare `mcp_dependencies: ["causeiq"]` you get a teaching error pointing at the sibling. Same for `web` (no MCP relay; use a serverless web-search sibling or inline fetch).
+- **Dataset ops are `env.dataset.<slug>.<table>.<op>(...)` — NOT `env.tool.dataset_*`, NOT `env.zombie.dataset_*`.** `dataset_query` / `dataset_aggregate` / `dataset_upsert` etc. are `manage` *actions*, not serverless siblings and not platform-native tools — so they have a dedicated surface. Inside a tool the warehouse is bound directly: `await env.dataset['kdp-ads-performance-warehouse'].daily_rollup.aggregate({ where: [...] })`. The binding only appears when the running caller has dataset access (so test under the agent/owner that owns the dataset).
+- **`manage` is NOT available inside V8 at all — there is no `env.zombie.manage` / `env.tool.manage`.** This is deliberate, not a gap: `manage` is the admin surface (create/delete/transfer brains, mint keys, …) and a sandboxed tool must not be able to call it. If you reached for `manage` inside a tool to touch data, you wanted `env.dataset` (structured rows) or `env.datastore` (brain-scoped). If you genuinely need an admin mutation from automation, that's a routine/agent calling `manage` over MCP — not a V8 tool.
 
 ## env.* surfaces in detail
 
@@ -709,6 +711,8 @@ Symptom that means you forgot this: an agent fails to find a sibling tool by nam
 11. **`source_blob_sha` and inline `document_content` are mutually exclusive** on `create_tool` / `update_tool`. Pass one or the other, not both — the call fails fast if you do. When the create/update response carries a `source_blob_tip` field, you're past ~5,000 chars of inline source: stage via `create_source_blob` next time.
 
 12. **An agent can't see a tool that lives in a different workspace** — even a child or sibling workspace under the same consultant. Workspace nesting walks for *management* (`list_tools` etc.), not for *runtime resolution*. If the agent needs the tool, `manage({ action: "transfer", resource_type: "tool", … })` it into the agent's own workspace.
+
+13. **To touch dataset rows from inside a tool, use `env.dataset` — `manage` is not reachable in V8.** A very common false start: trying `env.tool.dataset_aggregate(...)`, then `env.tool.manage({action:'dataset_query'})`, then `env.zombie.manage(...)` — all fail, because dataset ops aren't siblings or native tools, and `manage` is intentionally excluded from the sandbox (it's the admin surface). The working path is the direct binding: `env.dataset['<slug>'].<table>.aggregate|query|count|get|insert|upsert|update|delete({ where: [...] })`. The binding is present only when the running caller has access to that dataset — so if it's missing in `test_tool` caller mode, retry with `agent_id: <the owner/agent that owns the dataset>` (same act-as-agent pattern as MCP-dependency tools). Server-side rollups (aggregate → write back) are exactly what this is for; you don't need `manage` and shouldn't push the workaround into another tool.
 
 ## Cross-references
 
