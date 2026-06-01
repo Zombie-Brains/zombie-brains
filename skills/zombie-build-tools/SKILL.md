@@ -458,6 +458,36 @@ Rules:
 
 Related actions: `get_source_blob`, `list_source_blobs`, `delete_source_blob` (manual purge; rare — let expiry handle it).
 
+### Deploying a tool you edited as a local file (no API key, no repo deploy)
+
+If you edited a tool's source in a local file (a Codex/Claude shell, a checked-out repo, wherever), **there is no "deploy" step in the platform/repo sense.** A V8 tool is *Zombie content*, not platform code — `update_tool` IS the deploy. The moment it returns, the new code is live; re-runs pick it up on the next agent session init. Do **not** push it through the Zombie repo / Railway — that's the wrong layer and it'll drift.
+
+Two common confusions, both wrong:
+
+- *"The fix is local but not live — I need to deploy."* No. Call `update_tool` (below); that's the deploy.
+- *"I don't have a `ZOMBIE_API_KEY` / no file-to-MCP bridge."* If you're calling Zombie over MCP, **your connection already authenticates you** — you don't need a separate key. And `create_source_blob` *is* the file→Zombie bridge.
+
+**MCP-native (recommended — no key needed):**
+
+```js
+// 1. read the local file into a string (your shell: cat / read)
+// 2. stage it in Zombie (avoids clobbering your context with the body):
+const { blob_sha } = await manage({ action: 'create_source_blob',
+  blob_content: '<file contents>', blob_description: 'full_stack v3' })
+// 3. point the live tool at it:
+manage({ action: 'update_tool', tool_id: '<id from list_tools>', source_blob_sha: blob_sha })
+```
+
+**REST alternative (if you'd rather curl):** your personal API key (admin portal → API Keys) works as a Bearer against the REST surface, which accepts `document_content` directly:
+
+```bash
+curl -X PUT https://mcp.zombie.codes/v1/tools/<tool_id> \
+  -H "Authorization: Bearer $YOUR_PERSONAL_KEY" -H "Content-Type: application/json" \
+  -d "$(jq -Rs '{document_content: .}' < your_tool.js)"
+```
+
+Both are "through Zombie itself" — neither touches Railway or GitHub. The cleaner long-term habit: edit tools *in place* (`get_tool` → edit → `update_tool`/blob) rather than keeping a local file that has to be re-synced.
+
 ### test_tool — caller mode vs. act-as-agent mode
 
 - **Caller mode (default):** runs with *your* variable chain and connector grants. Useful when the tool's `mcp_dependencies` are in your direct grant set.
